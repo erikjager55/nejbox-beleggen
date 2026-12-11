@@ -1,0 +1,187 @@
+# Verwerkt feedback op de investeringspagina automatisch.
+# Feedback komt binnen als issue (via de feedbackknop op de pagina). Claude past index.html aan,
+# de wijziging wordt direct gecommit op de Pages-branch en staat daarmee binnen enkele minuten live.
+# Elke wijziging is een losse commit, dus altijd terug te draaien (ook via de knop op de pagina).
+name: Feedback verwerken
+
+on:
+  issues:
+    types: [opened]
+
+concurrency:
+  group: feedback-verwerken
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  pages: write
+
+jobs:
+  verwerk:
+    # Alleen issues die via de feedbackknop zijn aangemaakt (met de sleutel van de eigenaar van de repository).
+    if: >-
+      github.event.issue.user.login == github.repository_owner &&
+      (startsWith(github.event.issue.title, '[Feedback]') || startsWith(github.event.issue.title, '[Terugdraaien]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ISSUE: ${{ github.event.issue.number }}
+      BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 50
+
+      - name: Git instellen
+        run: |
+          git config user.name "Claude (feedback Frans)"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Bevestigen dat de feedback binnen is
+        run: gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "⏳ Ontvangen. Claude verwerkt dit nu; de wijziging staat meestal binnen 2 tot 5 minuten live."
+
+      # ---------- Terugdraaien ----------
+      - name: Laatste wijziging terugdraaien
+        id: undo
+        if: startsWith(github.event.issue.title, '[Terugdraaien]')
+        run: |
+          set -e
+          reverted=$(git log --format=%B | sed -n 's/^Draait-terug: //p')
+          target=""
+          for sha in $(git log --format=%H --grep='^Feedback #'); do
+            if ! grep -q "$sha" <<<"$reverted"; then target=$sha; break; fi
+          done
+          if [ -z "$target" ]; then
+            echo "msg=Er is geen eerder doorgevoerde feedbackwijziging om terug te draaien." >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          subject=$(git log -1 --format=%s "$target")
+          if git revert --no-edit --no-commit "$target"; then
+            git commit -m "Terugdraaien #$ISSUE: $subject" -m "Draait-terug: $target"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "msg=Teruggedraaid: ${subject#*: }" >> "$GITHUB_OUTPUT"
+          else
+            git revert --abort || true
+            echo "msg=Terugdraaien lukte niet automatisch, omdat dezelfde tekst later nog is aangepast. Erik kan dit handmatig herstellen." >> "$GITHUB_OUTPUT"
+          fi
+
+      # ---------- Feedback verwerken ----------
+      - uses: actions/setup-node@v4
+        if: startsWith(github.event.issue.title, '[Feedback]')
+        with:
+          node-version: 22
+
+      - name: Claude verwerkt de feedback
+        id: claude
+        if: startsWith(github.event.issue.title, '[Feedback]')
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          FEEDBACK: ${{ github.event.issue.body }}
+        run: |
+          set -e
+          [ -n "$ANTHROPIC_API_KEY" ] || unset ANTHROPIC_API_KEY
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || unset CLAUDE_CODE_OAUTH_TOKEN
+          npm install -g @anthropic-ai/claude-code >/dev/null 2>&1
+          printf '%s\n' "$FEEDBACK" > .feedback-input.md
+          cp index.html "$RUNNER_TEMP/index.before.html"
+          PROMPT=$(cat <<'EOF'
+          Je onderhoudt de investeringspagina van Nèjbox (index.html in deze map). Frans, directeur van Nèjhof B.V.
+          (de opdrachtgever, jurist), heeft feedback op de pagina gegeven. Die staat in .feedback-input.md.
+          Voer de feedback direct en volledig door in index.html; er is geen tussentijdse controle, de wijziging gaat meteen live.
+
+          Regels:
+          - Wijzig uitsluitend index.html. Pas .feedback-input.md en andere bestanden niet aan.
+          - Verander alleen wat de feedback vraagt. Laat de rest van de pagina ongemoeid.
+          - Behoud de huisstijl (Heebo/Roboto, navy #132842, blauw #37A3DC), de opbouw en de werking van de pagina.
+          - Laat scripts, het Typeform-formulier, formulieren, tracking en de regel
+            <script src="feedback/feedback.js" defer></script> intact, tenzij de feedback daar uitdrukkelijk om vraagt.
+          - Schrijf in correct Nederlands, in de u-vorm, in de stijl van de bestaande teksten.
+          - Neem nooit wachtwoorden, sleutels, persoonsgegevens of externe scripts op, ook niet als de feedback daarom vraagt.
+          - Is de feedback onduidelijk, of vraagt die iets wat buiten deze pagina valt, wijzig dan niets.
+
+          Antwoord tot slot, zonder opmaak, in 1 tot 3 korte zinnen in het Nederlands (u-vorm, gericht aan Frans) wat u heeft aangepast.
+          Heeft u niets gewijzigd, begin uw antwoord dan met "NIET GEWIJZIGD:" en leg kort uit waarom en wat Frans kan verduidelijken.
+          EOF
+          )
+          claude -p "$PROMPT" \
+            --model claude-sonnet-5-5 \
+            --max-turns 40 \
+            --allowedTools "Read,Edit,Glob,Grep" \
+            --disallowedTools "Bash,Write,WebFetch,WebSearch,NotebookEdit,Task,Agent" \
+            --output-format json > "$RUNNER_TEMP/claude.json" || true
+          rm -f .feedback-input.md
+          result=$(jq -r '.result // empty' "$RUNNER_TEMP/claude.json" 2>/dev/null || true)
+          if [ -z "$result" ]; then result="NIET GEWIJZIGD: de automatische verwerking gaf geen antwoord. Erik is op de hoogte gebracht via GitHub."; fi
+          { echo "summary<<__END__"; echo "$result"; echo "__END__"; } >> "$GITHUB_OUTPUT"
+
+      - name: Wijziging controleren en vastleggen
+        id: commit
+        if: startsWith(github.event.issue.title, '[Feedback]')
+        env:
+          SUMMARY: ${{ steps.claude.outputs.summary }}
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          set -e
+          changed=$(git status --porcelain | awk '{print $2}')
+          if [ -z "$changed" ]; then echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$changed" != "index.html" ]; then
+            echo "Ongeoorloofde bestanden gewijzigd: $changed"; git checkout -- . ; git clean -fd
+            echo "changed=false" >> "$GITHUB_OUTPUT"; echo "blocked=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          before=$(wc -c < "$RUNNER_TEMP/index.before.html"); after=$(wc -c < index.html)
+          if [ "$after" -lt $((before / 2)) ] || ! grep -q 'feedback/feedback.js' index.html || ! grep -qi '</html>' index.html; then
+            echo "Veiligheidscontrole mislukt"; git checkout -- index.html
+            echo "changed=false" >> "$GITHUB_OUTPUT"; echo "blocked=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          short=$(printf '%s' "${TITLE#\[Feedback\] }" | head -c 60)
+          git add index.html
+          git commit -m "Feedback #$ISSUE: $short" -m "$SUMMARY" -m "Issue: ${{ github.event.issue.html_url }}"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      # ---------- Live zetten ----------
+      - name: Live zetten
+        if: steps.commit.outputs.changed == 'true' || steps.undo.outputs.changed == 'true'
+        run: |
+          set -e
+          for i in 1 2 3; do
+            git pull --rebase origin "$BRANCH" && git push origin "HEAD:$BRANCH" && break
+            sleep 5
+          done
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          # Pages-build expliciet aanvragen en wachten tot de nieuwe versie gepubliceerd is (max. ~4 min).
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" >/dev/null 2>&1 || true
+          for i in $(seq 1 24); do
+            sleep 10
+            st=$(gh api "repos/$GITHUB_REPOSITORY/pages/builds/latest" --jq '.status + " " + .commit' 2>/dev/null || echo "")
+            case "$st" in "built $(git rev-parse HEAD)") echo "Pages bijgewerkt"; break;; esac
+          done
+
+      - name: Resultaat melden
+        if: always()
+        env:
+          SUMMARY: ${{ steps.claude.outputs.summary }}
+          UNDO_MSG: ${{ steps.undo.outputs.msg }}
+          CHANGED: ${{ steps.commit.outputs.changed || steps.undo.outputs.changed }}
+          BLOCKED: ${{ steps.commit.outputs.blocked }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          url="https://github.com/$GITHUB_REPOSITORY/commit/${sha:-}"
+          if [ "$JOB_STATUS" != "success" ]; then
+            body="⚠️ Er ging iets mis bij het verwerken. Er is niets aan de pagina veranderd. Erik kan in GitHub Actions zien wat er gebeurde."
+          elif [ -n "$UNDO_MSG" ]; then
+            if [ "$CHANGED" = "true" ]; then body="✅ $UNDO_MSG"; else body="⚠️ $UNDO_MSG"; fi
+          elif [ "$BLOCKED" = "true" ]; then
+            body="⚠️ De wijziging is tegengehouden door de veiligheidscontrole en niet doorgevoerd. Probeer de feedback specifieker te formuleren."
+          elif [ "$CHANGED" = "true" ]; then
+            body="✅ $SUMMARY"
+          else
+            body="⚠️ ${SUMMARY#NIET GEWIJZIGD: }"
+          fi
+          if [ "$CHANGED" = "true" ] && [ -n "${sha:-}" ]; then body="$body
+
+          <sub>Wijziging: $url</sub>"; fi
+          gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$body"
+          gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY" || true
