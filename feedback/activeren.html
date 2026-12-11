@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Feedbackfunctie activeren</title>
+<style>
+body{margin:0;font:16px/1.55 Heebo,Arial,sans-serif;color:#132842;background:#F5F7F9}
+main{max-width:640px;margin:40px auto;padding:28px;background:#fff;border-radius:8px;box-shadow:0 4px 20px rgba(19,40,66,.08)}
+h1{margin-top:0;font-size:24px}
+label{display:block;font-weight:700;margin:18px 0 6px}
+input,textarea{width:100%;box-sizing:border-box;border:1px solid #B4BCC4;border-radius:4px;padding:10px 12px;font:inherit}
+textarea{min-height:150px;font:13px/1.4 monospace}
+button{margin-top:18px;height:46px;padding:0 22px;border:none;border-radius:4px;background:#37A3DC;color:#fff;font:700 15px Heebo,Arial,sans-serif;cursor:pointer}
+.hint{font-size:14px;color:#5F6B76}
+.ok{color:#1E6B3A;font-weight:700}.err{color:#B3261E;font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<h1>Feedbackfunctie activeren</h1>
+<p class="hint">Alleen voor Erik. Alles gebeurt in deze browser: de sleutel en het wachtwoord worden nergens naartoe gestuurd. Alleen een versleutelde versie komt hieronder te staan.</p>
+<form id="f">
+<label for="tok">GitHub-sleutel (fine-grained token, alleen Issues lezen/schrijven)</label>
+<input id="tok" type="password" autocomplete="off" required placeholder="github_pat_...">
+<label for="pw">Wachtwoord voor Frans (minstens 12 tekens)</label>
+<input id="pw" type="text" autocomplete="off" required minlength="12">
+<button type="submit">Versleutelen en controleren</button>
+</form>
+<p id="msg"></p>
+<div id="out" hidden>
+<label for="res">Inhoud voor feedback/config.json</label>
+<textarea id="res" readonly></textarea>
+<button type="button" id="dl">Download config.json</button>
+<p class="hint">Zet dit bestand in de repository op <code>feedback/config.json</code> (vervang het bestaande), of plak de tekst in de chat met Claude. De tekst is zonder het wachtwoord onbruikbaar.</p>
+</div>
+</main>
+<script>
+function b64(u){var s='';for(var i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s)}
+document.getElementById('f').onsubmit=async function(e){
+  e.preventDefault();
+  var msg=document.getElementById('msg'),tok=document.getElementById('tok').value.trim(),pw=document.getElementById('pw').value;
+  msg.className='';msg.textContent='Bezig met controleren...';
+  try{
+    var r=await fetch('https://api.github.com/repos/erikjager55/nejbox-beleggen/issues?per_page=1',{headers:{Authorization:'Bearer '+tok,Accept:'application/vnd.github+json'}});
+    if(!r.ok)throw new Error('De sleutel werkt niet voor deze repository (status '+r.status+').');
+  }catch(err){msg.className='err';msg.textContent=err.message;return}
+  var salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),it=600000,enc=new TextEncoder();
+  var base=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveKey']);
+  var key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:salt,iterations:it,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt']);
+  var data=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,enc.encode(tok)));
+  var json=JSON.stringify({version:1,iterations:it,salt:b64(salt),iv:b64(iv),data:b64(data)},null,2);
+  document.getElementById('res').value=json;document.getElementById('out').hidden=false;
+  msg.className='ok';msg.textContent='De sleutel werkt en is versleuteld.';
+  document.getElementById('dl').onclick=function(){var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([json+'\n'],{type:'application/json'}));a.download='config.json';a.click()};
+};
+</script>
+</body>
+</html>
