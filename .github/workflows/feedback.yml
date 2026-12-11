@@ -113,8 +113,8 @@ jobs:
             --disallowedTools "Bash,Write,WebFetch,WebSearch,NotebookEdit,Task,Agent" \
             --output-format json > "$RUNNER_TEMP/claude.json" || true
           rm -f .feedback-input.md
-          result=$(jq -r '.result // empty' "$RUNNER_TEMP/claude.json" 2>/dev/null || true)
-          if [ -z "$result" ]; then result="NIET GEWIJZIGD: de automatische verwerking gaf geen antwoord. Erik is op de hoogte gebracht via GitHub."; fi
+          result=$(jq -r 'if .is_error then empty else (.result // empty) end' "$RUNNER_TEMP/claude.json" 2>/dev/null || true)
+          if [ -z "$result" ]; then result="NIET GEWIJZIGD: de automatische verwerking is niet gelukt. Erik kan in GitHub Actions zien wat er misging."; fi
           { echo "summary<<__END__"; echo "$result"; echo "__END__"; } >> "$GITHUB_OUTPUT"
 
       - name: Wijziging controleren en vastleggen
@@ -178,7 +178,8 @@ jobs:
           elif [ "$CHANGED" = "true" ]; then
             body="✅ $SUMMARY"
           else
-            body="⚠️ ${SUMMARY#NIET GEWIJZIGD: }"
+            rest="${SUMMARY#NIET GEWIJZIGD:}"; rest="${rest# }"
+            body="⚠️ ${rest^}"
           fi
           if [ "$CHANGED" = "true" ] && [ -n "${sha:-}" ]; then body="$body
 
