@@ -1,1 +1,7 @@
-{"version":1,"note":"Nog niet geactiveerd. Maak de inhoud aan via feedback/activeren.html."}
+{
+  "version": 1,
+  "iterations": 600000,
+  "salt": "QpbQebA1ll7pwIXsu0WPsQ==",
+  "iv": "eyUb9qxgi6eWsIfn",
+  "data": "j9lk1W/X7SyfotTHguWMPM37uV3rlTv1m16o5vKV05U2F3ph/wH8NiaqaODPx921KMt0WjrC5iI7Tudmim9cpI7ZNdmGPuOWWx+A39fHOwEczjY7LKcVw4KdXb+F8TGm1gZ5Me2BaQ+CSNQhWA=="
+}
